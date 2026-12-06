@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+python-multipart
+google-genai
+edge-tts
+gTTS
+demucs
+numpy
+soundfile

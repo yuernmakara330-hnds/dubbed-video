@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Combine videos - DubStudio</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><a class="home" href="/"><span class="logo">🎙</span><b>DubStudio</b></a><span class="sub">AI video tools</span><nav><a href="/">Home</a><a href="/dubber">Dub video</a><a href="/combine" class="on" aria-current="page">Combine</a></nav></header>
+<main>
+<div class="toolbar"><button type="button" class="ghost back" onclick="goBack()">← Back</button><a href="/"><button type="button" class="ghost back">🏠 Home</button></a></div>
+<div class="title"><div class="badge teal" aria-hidden="true">🎬</div><div><h1>Combine videos</h1><p>Join many clips into one video. Target length: 2–3 hours.</p></div></div>
+<!-- Combine many clips into one -->
+<section id="combine" class="card">
+  <button type="button" class="drop" id="cAdd"><span style="font-size:34px">🎞</span><br><b>Drop clips here</b> or click to add<br><small>You can add more several times</small></button>
+  <div class="row">
+  <input type="file" id="cFiles" accept="video/*" multiple class="hidden">
+    <label>Output size <select id="cSize"><option value="720p">720p (faster)</option><option value="1080p">1080p</option><option value="vertical">Vertical 1080×1920</option></select></label>
+  </div>
+  <div id="cList" style="max-height:300px;overflow:auto;margin-top:12px"></div>
+  <div class="meter" id="cMeter"><i></i></div>
+  <div class="scale"><span>0h</span><span style="margin-left:33%">2h</span><span>3h</span></div>
+  <div id="cTotal" style="margin-top:8px">No clips yet</div>
+  <div class="row">
+    <button type="button" id="cStart" disabled>Combine</button>
+    <button type="button" id="cDownload" class="hidden">⬇ Download combined video</button>
+  </div>
+  <button type="button" id="cRetry" class="hidden">↻ Retry (keeps finished clips)</button>
+  <div id="cStatus" style="margin-top:8px;white-space:pre-wrap"></div>
+</section>
+
+</main>
+<footer>DubStudio</footer>
+<script>function goBack(){ if (document.referrer.startsWith(location.origin) && history.length > 1) history.back(); else location.href = '/'; }</script>
+<script src="/static/save.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+// ---------- combine clips ----------
+let clips = [], cid = null, cBusy = false;
+const hms = t => `${Math.floor(t/3600)}h ${String(Math.floor(t%3600/60)).padStart(2,'0')}m ${String(Math.floor(t%60)).padStart(2,'0')}s`;
+const readDuration = f => new Promise(done => {
+  const v = document.createElement('video'), url = URL.createObjectURL(f);
+  const end = d => { URL.revokeObjectURL(url); done(d); };
+  v.preload = 'metadata'; v.onloadedmetadata = () => end(isFinite(v.duration) ? v.duration : null); v.onerror = () => end(null); v.src = url;
+});
+$('cAdd').onclick = () => $('cFiles').click();
+async function addClips(list) {
+  if (cBusy) return;
+  const added = [...list].filter(f => f.type.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi)$/i.test(f.name))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  for (const f of added) { clips.push({ f, d: await readDuration(f) }); drawClips(); }
+}
+$('cFiles').onchange = e => { const list = [...e.target.files]; e.target.value = ''; addClips(list); };
+['dragover','drop'].forEach(ev => window.addEventListener(ev, e => e.preventDefault()));   // a missed drop must not open the file
+['dragenter','dragover'].forEach(ev => $('cAdd').addEventListener(ev, () => $('cAdd').classList.add('over')));
+['dragleave','drop'].forEach(ev => $('cAdd').addEventListener(ev, () => $('cAdd').classList.remove('over')));
+$('cAdd').addEventListener('drop', e => addClips(e.dataTransfer.files));
+function drawClips() {
+  $('cList').innerHTML = '';
+  clips.forEach((c, i) => {
+    const el = document.createElement('div'); el.className = 'seg';
+    el.style.cssText = 'display:flex;gap:8px;align-items:center';
+    const name = document.createElement('span'); name.style.flex = '1';
+    name.textContent = `${i + 1}. ${c.f.name}  (${c.d === null ? 'length unknown' : hms(c.d)})`;
+    el.appendChild(name);
+    [['↑', () => i > 0 && clips.splice(i - 1, 0, ...clips.splice(i, 1))],
+     ['↓', () => clips.splice(i + 1, 0, ...clips.splice(i, 1))],
+     ['✕', () => clips.splice(i, 1)]].forEach(([label, act]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'ghost'; b.textContent = label; b.disabled = cBusy;
+      b.onclick = () => { act(); drawClips(); }; el.appendChild(b);
+    });
+    $('cList').appendChild(el);
+  });
+  const total = clips.reduce((s, c) => s + (c.d || 0), 0);
+  const hint = total < 7200 ? `add about ${hms(7200 - total)} more to reach 2h` : total > 10800 ? `${hms(total - 10800)} over 3h, remove some clips` : 'within your 2–3h target ✓';
+  const unknown = clips.some(c => c.d === null) ? ' (some lengths unknown, not counted)' : '';
+  $('cTotal').textContent = clips.length ? `${clips.length} clips, total ${hms(total)}: ${hint}${unknown}` : '';
+  if (!clips.length) $('cTotal').textContent = 'No clips yet';
+  $('cMeter').firstElementChild.style.width = Math.min(total / 10800, 1) * 100 + '%';
+  $('cMeter').className = 'meter' + (total > 10800 ? ' over' : total >= 7200 ? ' ok' : '');
+  $('cStart').disabled = cBusy || !clips.length;
+}
+function busy(b) { cBusy = b; $('cAdd').disabled = b; $('cSize').disabled = b; drawClips(); }
+$('cStart').onclick = () => {
+  const fd = new FormData();
+  clips.forEach(c => fd.append('files', c.f)); fd.append('size', $('cSize').value);
+  busy(true); $('cDownload').classList.add('hidden');
+  $('cRetry').classList.add('hidden');
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/combine');
+  x.upload.onprogress = e => { if (e.lengthComputable) $('cStatus').textContent = `Uploading ${Math.round(e.loaded / e.total * 100)}%`; };
+  x.onerror = () => fail('upload failed');
+  x.onload = () => { if (x.status !== 200) return fail(x.responseText); cid = JSON.parse(x.responseText).id; history.replaceState(null, '', '?job=' + cid); pollCombine(); };
+  x.send(fd);
+};
+function fail(m) { $('cStatus').textContent = 'Error: ' + m; busy(false); }
+async function pollCombine() {
+  try {
+    const r = await fetch('/api/combine/' + cid);
+    if (r.status === 404) return fail('Job not found');
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    if (j.status === 'error') { fail(j.error); $('cRetry').classList.remove('hidden'); return; }
+    if (j.status === 'done') { $('cStatus').textContent = `Done ✓ length ${hms(j.duration)}`; $('cDownload').classList.remove('hidden'); busy(false); return; }
+    $('cStatus').textContent = j.step;
+  } catch (e) { $('cStatus').textContent = 'Waiting for the server…'; }
+  setTimeout(pollCombine, 2000);
+}
+$('cRetry').onclick = async () => {
+  $('cRetry').classList.add('hidden'); busy(true);
+  try {
+    const r = await fetch(`/api/combine/${cid}/retry`, { method:'POST' });
+    if (!r.ok) throw new Error(await r.text());
+    pollCombine();
+  } catch (e) { fail(e.message); $('cRetry').classList.remove('hidden'); }
+};
+$('cDownload').onclick = () => saveAs(`/api/combine/${cid}/download`, 'combined.mp4', 'video/mp4', '.mp4', m => $('cStatus').textContent = m);
+
+// warn before leaving during an upload, and reopen a job after Back or refresh
+window.onbeforeunload = e => { if (cBusy && !location.search) e.preventDefault(); };
+const job = new URLSearchParams(location.search).get('job');
+if (job) { cid = job; busy(true); pollCombine(); }
+</script>
+</body>
+</html>
