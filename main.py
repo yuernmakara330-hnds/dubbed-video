@@ -101,6 +101,7 @@ def generate_voices(pid, proj):
     count = len(proj["segments"])
     todo = [i for i in range(count) if not (DATA / pid / f"seg_{i}.wav").exists()]
     done = count - len(todo)
+    started = time.perf_counter()
     set_status(pid, "processing", f"Generating voices {done}/{count}")
     failed = []
     with ThreadPoolExecutor(max_workers=pl.TTS_WORKERS) as ex:
@@ -112,6 +113,8 @@ def generate_voices(pid, proj):
                 done += 1
                 set_status(pid, "processing", f"Generating voices {done}/{count}")
     failed = sorted(failed)
+    print(f"[time] voices: {len(todo)} lines requested, {len(failed)} failed first time, "
+          f"{time.perf_counter() - started:.0f}s")
     rewritten = False
     for wait in VOICE_WAITS:  # patient retries: most voice errors pass after a pause
         if not failed:
@@ -257,6 +260,7 @@ def improve_translation(proj):
     segs, lang = proj["segments"], proj["language"]
     before = [s["translated"] for s in segs]
     problems = []
+    pl._models_used.clear()
     try:
         pl.refine_translation(segs, lang, proj.get("notes", ""))
     except Exception as e:  # noqa
@@ -273,8 +277,16 @@ def improve_translation(proj):
     except Exception as e:  # noqa
         traceback.print_exc()
         problems.append("The review pass failed. " + str(e)[-160:])
-    text = (f"Khmer translation by {pl._last_model[0] or 'Gemini'}: {len(segs)} lines, "
-            f"{via_english} translated through English, {corrected} corrected by the reviewer.")
+    used = sorted(pl._models_used) or [pl._last_model[0] or "Gemini"]
+    lite = [m for m in used if "lite" in m]
+    if lite:
+        problems.append(f"Part of this translation was written by a lite model ({', '.join(lite)}), which misreads "
+                        "idioms more often. Your daily quota for the better models is probably used up: press "
+                        "Re-translate again later (or set TRANSLATE_NO_LITE=1 to stop instead of using lite models).")
+    fixed = sum(1 for s in segs if s.get("heard"))
+    text = (f"Khmer translation by {', '.join(used)}: {len(segs)} lines, "
+            f"{via_english} translated through English, {fixed} mishearings repaired, "
+            f"{corrected} corrected by the reviewer.")
     proj["translation_report"] = {"text": text, "problems": problems}
     print("[info]", text, *problems)
     return proj["translation_report"]
@@ -357,8 +369,11 @@ def process(pid):
                                    "Finished lines are kept. Press Retry in a minute.")
         lap("transcribed")
         fix_wrong_language(pid, proj)
+        lap("language check")
         generate_voices(pid, proj)
+        lap("first voice pass")
         tighten(pid, proj)
+        lap("tightened")
         pl.schedule(proj["segments"], d)
         saved = load(pid)
         saved.update(segments=proj["segments"])

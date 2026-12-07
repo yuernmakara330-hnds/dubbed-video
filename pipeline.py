@@ -35,6 +35,9 @@ EDGE_GAP = float(os.environ.get("EDGE_TTS_GAP", "0.15"))  # seconds between star
 TTS_WORKERS = max(1, int(os.environ.get("TTS_WORKERS", "5")))  # voice lines generated at once
 TTS_RATE = 24000  # output wav: 24kHz, 16-bit, mono
 DEMUCS_MODEL = os.environ.get("DEMUCS_MODEL", "htdemucs")  # "htdemucs_ft" removes speech more cleanly but is ~4x slower
+# DEMUCS_JOBS=4 splits the speech removal over 4 CPU processes (much faster on a many-core PC, needs more RAM).
+# 1 = off, the old behaviour.
+DEMUCS_JOBS = max(1, int(os.environ.get("DEMUCS_JOBS", "1")))
 DUCK_BACKGROUND = os.environ.get("DUCK_BACKGROUND", "1") == "1"  # lower the background while a dubbed line speaks
 
 # DubStudio dubs into Khmer only. The spoken language of the video is detected automatically.
@@ -108,6 +111,57 @@ def _with_retry(fn, tries=6):
             time.sleep(15 * attempt)
 
 
+# ---------- Genre glossary (glossary.json) ----------
+GLOSSARY_FILE = Path(__file__).parent / "glossary.json"
+_terms_cache = {"mtime": None, "entries": []}
+
+
+def _load_terms():
+    """Entries of glossary.json. The file is read again whenever you save it, so edits need no restart."""
+    try:
+        mtime = GLOSSARY_FILE.stat().st_mtime
+    except OSError:
+        return []
+    if _terms_cache["mtime"] != mtime:
+        try:
+            data = json.loads(GLOSSARY_FILE.read_text(encoding="utf-8"))
+            entries = [e for e in data.get("entries", []) if e.get("terms") and e.get("english")]
+        except (ValueError, AttributeError):
+            print("[glossary] glossary.json is not valid JSON: ignored until fixed")
+            entries = []
+        _terms_cache.update(mtime=mtime, entries=entries)
+    return _terms_cache["entries"]
+
+
+def _term_line(e) -> str:
+    line = f"- {e['terms'][0]} = {e['english']}"
+    if e.get("khmer"):
+        line += f" | Khmer: {e['khmer']}"
+    if e.get("note"):
+        line += f" ({e['note']})"
+    return line
+
+
+def term_hints(texts) -> str:
+    """Prompt text with the glossary entries that occur in the given spoken lines ('' if none)."""
+    blob = "\n".join(t for t in texts if t).lower()
+    found = [e for e in _load_terms() if any(t.lower() in blob for t in e["terms"])]
+    if not found:
+        return ""
+    return ("Genre terms found in these lines. Use exactly these meanings and never translate them word for "
+            "word:\n" + "\n".join(_term_line(e) for e in found) + "\n")
+
+
+def term_hints_all(limit: int = 80) -> str:
+    """Short list of all glossary terms, for the first listening pass (no transcript exists yet)."""
+    entries = _load_terms()[:limit]
+    if not entries:
+        return ""
+    return ("\nGenre terms that may be spoken (idioms, titles, cultivation words). When you hear one, make the "
+            "'english' meaning follow this list, not a literal translation:\n"
+            + "\n".join(f"- {e['terms'][0]} = {e['english']}" for e in entries) + "\n")
+
+
 # ---------- Step 0: clean up the video timeline ----------
 def _can_copy_video(src: Path) -> bool:
     """True if the picture can be copied as it is: H.264 yuv420p, constant frame rate, even size, starting at 0.
@@ -170,10 +224,11 @@ def separate_background(video: Path, work: Path) -> bool:
     outdir = work / "sep"
     run(["ffmpeg", "-y", "-i", str(video), "-vn", "-ac", "2", "-ar", "44100",
          "-af", "aresample=async=1:first_pts=0", str(src)])
+    jobs = ["-j", str(DEMUCS_JOBS)] if DEMUCS_JOBS > 1 else []  # more CPU cores at once (uses more memory)
     with _demucs_lock:  # one at a time: two together can run out of memory
         run([sys.executable, "-m", "demucs", "--two-stems=vocals", "-n", DEMUCS_MODEL,
          "--overlap", "0.1",  # a bit faster than the default 0.25
-         "-o", str(outdir), str(src)])
+         *jobs, "-o", str(outdir), str(src)])
     result = outdir / DEMUCS_MODEL / src.stem / "no_vocals.wav"
     if not result.exists():
         raise RuntimeError("Demucs finished but no_vocals.wav was not found")
@@ -218,7 +273,7 @@ def _gemini_segments(chunk: Path, target_lang: str, length: float, strict: bool 
         "speaker": {"type": "STRING"}, "original": {"type": "STRING"},
         "english": {"type": "STRING"}},
         "required": ["start", "end", "speaker", "original", "english"]}}
-    prompt = (PROMPT
+    prompt = (PROMPT + term_hints_all()
               + f"\nThis audio is exactly {length:.0f} seconds long. "
                 f"Every start and end time must be between 0 and {length:.0f}.")
     if strict:
@@ -237,25 +292,37 @@ def _gemini_segments(chunk: Path, target_lang: str, length: float, strict: bool 
 
 _used_up = {}  # model -> time its daily quota ran out
 _last_model = [None]  # the model that answered last
+_models_used = set()  # every model that answered since the last .clear() (shown in the translation report)
+# TRANSLATE_NO_LITE=1: never fall back to "lite" models (weaker, they misread idioms). The job then stops with
+# a clear message when the better models are out of quota, instead of silently giving a poorer translation.
+NO_LITE = os.environ.get("TRANSLATE_NO_LITE", "0") == "1"
+REPAIR = os.environ.get("REPAIR_TRANSCRIPT", "1") == "1"  # fix speech-recognition mistakes before translating
 
 
 def _generate(client, contents, config, first=None):
     """Ask TEXT_MODEL; if its daily quota is used up, move on to the fallback models."""
+    text_only = all(isinstance(c, str) for c in contents)  # False when audio is sent along (the listening step)
     models = list(dict.fromkeys([first or TEXT_MODEL, TEXT_MODEL] + FALLBACK_MODELS))
     for model in models:
         if time.time() - _used_up.get(model, 0) < 3600:  # try it again after an hour
+            continue
+        # TRANSLATE_NO_LITE only applies to the text steps (translating, reviewing). Listening to the audio may
+        # still use a lite model, so a quota problem does not stop the whole job.
+        if NO_LITE and text_only and "lite" in model:
             continue
         try:
             reply = _with_retry(lambda: client.models.generate_content(
                 model=model, contents=contents, config=config))
             _last_model[0] = model
+            _models_used.add(model)
             return reply
         except Exception as e:  # noqa
             if not any(t in str(e) for t in ("PerDay", "NOT_FOUND", "503", "UNAVAILABLE")):
                 raise
             if "PerDay" in str(e) or "NOT_FOUND" in str(e):
                 _used_up[model] = time.time()
-            print(f"[gemini] {model} is not available now, trying the next model")
+            reason = " ".join(str(e).split())[:200]
+            print(f"[gemini] {model} is not available now ({reason}), trying the next model")
     raise RuntimeError("No Gemini model could answer (tried " + ", ".join(models) + "). The daily free quota "
                        "may be used up, or the service is busy. Press Retry later; finished parts are kept.")
 
@@ -288,7 +355,10 @@ def shorten_lines(items, lang: str):
     prompt = (f"These {lang} dubbing lines take too long to say. Rewrite each in natural spoken {lang}, "
               "shortened to about the share of its current length given in 'keep' (0.7 = 70%). "
               "Keep the meaning of 'original', including names and numbers. No notes, no brackets. "
-              "Return JSON only: a list of {id, text}.\n" + json.dumps(items, ensure_ascii=False))
+              "Return JSON only: a list of {id, text}.\n"
+              + term_hints([x["original"] for x in items])
+              + "Shortening must never drop the meaning of these genre terms.\n"
+              + json.dumps(items, ensure_ascii=False))
     resp = _generate(_client(), [prompt], types.GenerateContentConfig(
         response_mime_type="application/json", response_schema=schema))
     return {int(r["id"]): r["text"].strip() for r in json.loads(resp.text)}
@@ -475,6 +545,61 @@ def _batches(n: int, size: int):
     return [range(b, min(n, b + size)) for b in range(0, n, size)]
 
 
+def repair_transcript(segments, notes: str = ""):
+    """Fix speech-recognition mistakes before translating. Each 30-second piece was heard on its own, so a
+    word that sounds like another (for Chinese: 反体 for 废体, 和干 for 何干) is often written wrongly and then
+    translated wrongly. Here the model reads the whole transcript with its neighbouring lines, the story notes and
+    the glossary, and corrects only clear mistakes. The text first heard is kept in s["heard"].
+    Batches run in parallel. Returns the ids that were corrected."""
+    if MOCK or not segments or not REPAIR:
+        return []
+    import difflib
+    from concurrent.futures import ThreadPoolExecutor
+    from google.genai import types
+    schema = {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+        "id": {"type": "INTEGER"}, "original": {"type": "STRING"}, "english": {"type": "STRING"}},
+        "required": ["id", "original", "english"]}}
+    changed = []
+
+    def do(batch):
+        items = [{"id": i, "original": segments[i]["original"], "english": segments[i].get("english", "")}
+                 for i in batch]
+        before = [{"original": segments[j]["original"]} for j in range(max(0, batch[0] - 4), batch[0])]
+        after = [{"original": segments[j]["original"]}
+                 for j in range(batch[-1] + 1, min(len(segments), batch[-1] + 4))]
+        prompt = (
+            "You are a proofreader of speech-recognition output for a video (it may be a fantasy or cultivation "
+            "story). The text was recognised from audio in short separate pieces, so words that SOUND ALIKE are "
+            "sometimes written wrongly (for Chinese: the wrong character with the same pinyin, e.g. 反体 instead "
+            "of 废体, 和干 instead of 何干). Find lines that make no sense or do not fit the story, and correct "
+            "ONLY clear recognition mistakes, using the lines around them, the story notes and the genre terms. "
+            "Do not rewrite style, do not add or remove ideas, and leave correct lines exactly as they are. "
+            "Return ONLY the lines you changed, each with the corrected 'original' (same language as the input) "
+            "and a corrected, accurate 'english' meaning. Return [] if nothing needs fixing.\n"
+            f"Story notes (may be empty): {notes.strip() or '(none)'}\n"
+            + term_hints([x["original"] for x in items])
+            + "Lines before (context only): " + json.dumps(before, ensure_ascii=False) + "\n"
+            + "Lines after (context only): " + json.dumps(after, ensure_ascii=False) + "\n"
+            + "Lines to check: " + json.dumps(items, ensure_ascii=False) + "\n"
+            "Return JSON only: a list of {id, original, english}.")
+        resp = _generate(_client(), [prompt], types.GenerateContentConfig(
+            response_mime_type="application/json", response_schema=schema), first=TRANSLATE_MODEL or None)
+        for r in json.loads(resp.text):
+            i, new = int(r["id"]), (r.get("original") or "").strip()
+            old = segments[i]["original"] if i in batch else ""
+            # only small corrections are accepted: a big rewrite means the model changed the meaning
+            if old and new and new != old and difflib.SequenceMatcher(None, old, new).ratio() >= 0.6:
+                segments[i].setdefault("heard", old)
+                segments[i]["original"] = new
+                if (r.get("english") or "").strip():
+                    segments[i]["english"] = r["english"].strip()
+                changed.append(i)
+
+    with ThreadPoolExecutor(max_workers=TRANSLATE_WORKERS) as ex:
+        list(ex.map(do, _batches(len(segments), 40)))
+    return sorted(changed)
+
+
 def english_pass(segments, notes: str = ""):
     """Fills in the English meaning of lines that do not have it yet (a fresh transcription already has it;
     this runs after "Translate again", which clears it so new story notes are used). Batches run in parallel."""
@@ -493,6 +618,7 @@ def english_pass(segments, notes: str = ""):
                   "mistakes using the surrounding lines and the notes. Translate idioms and set phrases by "
                   "their meaning. Write personal names consistently (pinyin for Chinese names). "
                   f"Story notes (may be empty): {notes.strip() or '(none)'}\n"
+                  + term_hints([x["original"] for x in items]) +
                   "Earlier lines, for context only: " + json.dumps(before, ensure_ascii=False) + "\n"
                   "Lines: " + json.dumps(items, ensure_ascii=False) + "\n"
                   "Return JSON only: a list of {id, text}.")
@@ -522,8 +648,13 @@ def build_glossary(segments, notes: str = ""):
     try:
         resp = _generate(_client(), [prompt], types.GenerateContentConfig(
             response_mime_type="application/json", response_schema=schema), first=TRANSLATE_MODEL or None)
-        return [g for g in json.loads(resp.text) if g.get("english") and g.get("khmer")
-                and not foreign_script(g["khmer"], "Khmer")]
+        found = [g for g in json.loads(resp.text) if g.get("english") and g.get("khmer")
+                 and not foreign_script(g["khmer"], "Khmer")]
+        # your own fixed Khmer wordings from glossary.json come first and win over Gemini's suggestions
+        spoken = "\n".join(s["original"] for s in segments).lower()
+        fixed = [{"english": e["english"], "khmer": e["khmer"]} for e in _load_terms()
+                 if e.get("khmer") and any(t.lower() in spoken for t in e["terms"])]
+        return fixed + found
     except Exception:  # noqa - the translation still works without a glossary
         import traceback
         traceback.print_exc()
@@ -541,6 +672,11 @@ def refine_translation(segments, lang: str, notes: str = ""):
     if MOCK or not segments:
         return segments
     from concurrent.futures import ThreadPoolExecutor
+    try:
+        repair_transcript(segments, notes)
+    except Exception:  # noqa - optional step: translate the text as it was heard
+        import traceback
+        traceback.print_exc()
     try:
         english_pass(segments, notes)
     except Exception:  # noqa - without English it still translates from the original
@@ -571,6 +707,9 @@ def refine_translation(segments, lang: str, notes: str = ""):
             + KHMER_STYLE +
             "- Glossary (always use these Khmer spellings): " + json.dumps(glossary, ensure_ascii=False) + "\n"
             f"- Story notes from the user (may be empty): {notes.strip() or '(none)'}\n"
+            + term_hints([x["original"] for x in items]) +
+            "  (When a term has a Khmer wording above, use it exactly. When it has none, express its English "
+            "meaning in natural Khmer; keep its force, e.g. an exclamation stays an exclamation.)\n"
             "- Lines before this batch (context only, do not return): " + json.dumps(before, ensure_ascii=False) + "\n"
             "- Lines after this batch (context only, do not return): " + json.dumps(after, ensure_ascii=False) + "\n"
             "Lines to translate: " + json.dumps(items, ensure_ascii=False) + "\n"
@@ -611,6 +750,8 @@ def verify_translation(segments, lang: str):
                   f"{SCRIPT_NOTE.get(lang, '')}, only in that language, numbers written as words, with no "
                   "brackets or notes, and not longer than the line they replace unless meaning requires it. "
                   "For ok=true leave 'text' empty. Return JSON only: a list of {id, ok, text}.\n"
+                  + term_hints([x["original"] for x in items])
+                  + "A translation that misses the meaning of one of these genre terms is wrong (ok=false).\n"
                   + json.dumps(items, ensure_ascii=False))
         resp = _generate(_client(), [prompt], types.GenerateContentConfig(
             response_mime_type="application/json", response_schema=schema), first=TRANSLATE_MODEL or None)
@@ -805,11 +946,13 @@ class _Gate:
             self.active -= 1
             if kind is None:
                 self.streak += 1
-                if self.streak >= 8 and self.limit < self.most:
+                if self.streak >= 3 and self.limit < self.most:  # speed up again after just 3 good lines
                     self.limit, self.streak = self.limit + 1, 0
             else:
-                self.limit, self.streak = 1, 0
-                self.pause_until = time.time() + 1.0
+                # A refused line is usually about that one text, not about load. Slow down gently (half, but never
+                # below 2 workers): dropping to 1 made the rest of the video almost serial.
+                self.limit, self.streak = max(min(2, self.most), self.limit // 2), 0
+                self.pause_until = time.time() + 0.5
             self.cond.notify_all()
 
 
@@ -854,7 +997,7 @@ def _tts_edge_once(text: str, voice: str, lang: str, out_wav: Path):
     if last_err is not None:
         tmp.unlink(missing_ok=True)
         last_tts_error[0] = f"{type(last_err).__name__}: {str(last_err)[:300]}"
-        print("[edge-tts] failed:", last_tts_error[0])
+        print(f"[edge-tts] failed on {text[:50]!r}: {last_tts_error[0][:110]}")
         raise RuntimeError(f"Edge TTS failed after retries: {type(last_err).__name__} {last_err}")
     run(["ffmpeg", "-y", "-i", str(tmp), "-ar", str(TTS_RATE), "-ac", "1", str(out_wav)])
     tmp.unlink(missing_ok=True)

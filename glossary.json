@@ -1,0 +1,462 @@
+{
+  "_help": "Edit this file any time (no restart needed). Each entry: 'terms' = how the word appears in the SPOKEN language (any of several spellings); 'english' = the exact meaning to use; 'khmer' = optional fixed Khmer wording (leave empty to let Gemini choose a natural word from the English meaning); 'note' = optional hint. Add your own terms at the end.",
+  "entries": [
+    {
+      "terms": [
+        "胡说"
+      ],
+      "english": "Nonsense! / Rubbish! (an angry exclamation, NOT 'untrue')",
+      "khmer": "",
+      "note": "keep it short and forceful"
+    },
+    {
+      "terms": [
+        "旁门左道"
+      ],
+      "english": "heretical, unorthodox path; forbidden or evil methods (in cultivation stories: a crooked, non-orthodox way of cultivating)",
+      "khmer": "",
+      "note": "not 'wrong' or 'untrue'; it accuses someone of following a forbidden path"
+    },
+    {
+      "terms": [
+        "修为"
+      ],
+      "english": "cultivation base / cultivation level (a cultivator's accumulated power)",
+      "khmer": "",
+      "note": "废他修为 = cripple or destroy his cultivation"
+    },
+    {
+      "terms": [
+        "废了",
+        "废他",
+        "废掉"
+      ],
+      "english": "cripple / destroy (someone's cultivation or body)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "修炼"
+      ],
+      "english": "to cultivate (practise cultivation)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "修仙"
+      ],
+      "english": "to cultivate immortality",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "修士",
+        "修真者"
+      ],
+      "english": "cultivator",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "宗门"
+      ],
+      "english": "sect",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "掌门"
+      ],
+      "english": "sect leader / sect master",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "师尊"
+      ],
+      "english": "venerable master (respectful word for one's master)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "师父",
+        "师傅"
+      ],
+      "english": "master (one's teacher in the sect)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "师兄"
+      ],
+      "english": "senior brother (older fellow disciple)",
+      "khmer": "",
+      "note": "used as a way of addressing him"
+    },
+    {
+      "terms": [
+        "师弟"
+      ],
+      "english": "junior brother (younger fellow disciple)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "师姐"
+      ],
+      "english": "senior sister (older female fellow disciple)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "师妹"
+      ],
+      "english": "junior sister (younger female fellow disciple)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "弟子"
+      ],
+      "english": "disciple",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "道友"
+      ],
+      "english": "fellow Daoist (polite way cultivators address each other)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "前辈"
+      ],
+      "english": "senior (respectful address to a more powerful or older cultivator)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "晚辈"
+      ],
+      "english": "junior (humble way of referring to oneself before a senior)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "本座"
+      ],
+      "english": "I (arrogant, lordly self-reference of a powerful figure; literally 'this seat')",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "在下"
+      ],
+      "english": "I / your humble servant (modest self-reference)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "阁下"
+      ],
+      "english": "you (formal, respectful or coldly polite)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "小辈"
+      ],
+      "english": "brat / youngster (contemptuous word for a junior)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "放肆"
+      ],
+      "english": "Insolent! / How dare you!",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "大胆"
+      ],
+      "english": "How dare you! / Audacious!",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "狂妄"
+      ],
+      "english": "arrogant, insolent",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "找死"
+      ],
+      "english": "you are courting death / asking to die",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "饶命"
+      ],
+      "english": "spare my life",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "灵气"
+      ],
+      "english": "spiritual energy (qi)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "灵根"
+      ],
+      "english": "spiritual root (a person's talent for cultivation)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "丹田"
+      ],
+      "english": "dantian (energy center in the lower abdomen)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "丹药"
+      ],
+      "english": "elixir pill",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "境界"
+      ],
+      "english": "cultivation realm / stage",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "练气"
+      ],
+      "english": "Qi Refining (cultivation stage)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "筑基"
+      ],
+      "english": "Foundation Establishment (cultivation stage)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "金丹"
+      ],
+      "english": "Golden Core (cultivation stage)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "元婴"
+      ],
+      "english": "Nascent Soul (cultivation stage)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "渡劫",
+        "天劫"
+      ],
+      "english": "heavenly tribulation (the trial a cultivator must survive to advance)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "飞升"
+      ],
+      "english": "to ascend to the immortal realm",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "魔修",
+        "邪修"
+      ],
+      "english": "demonic / evil cultivator",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "魔道"
+      ],
+      "english": "the demonic path",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "正道"
+      ],
+      "english": "the righteous (orthodox) path",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "走火入魔"
+      ],
+      "english": "qi deviation (cultivation going wrong and the mind being taken over by demonic energy)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "法宝"
+      ],
+      "english": "magic treasure / artifact",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "法术"
+      ],
+      "english": "spell / magic technique",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "神通"
+      ],
+      "english": "supernatural power",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "魂魄"
+      ],
+      "english": "soul",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "废体",
+        "反体"
+      ],
+      "english": "useless / crippled physique (a body that cannot cultivate or is badly damaged); a 'waste'",
+      "khmer": "រូបកាយឥតប្រយោជន៍",
+      "note": "反体 is a common mishearing of 废体; an insult for someone weak; Khmer wording suggested by Claude, please check it with a native speaker"
+    },
+    {
+      "terms": [
+        "废物"
+      ],
+      "english": "useless trash / good-for-nothing (insult)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "乾坤",
+        "天地"
+      ],
+      "english": "heaven and earth; the whole world / the universe",
+      "khmer": "",
+      "note": "定乾坤 = to settle the fate of the world"
+    },
+    {
+      "terms": [
+        "阴阳"
+      ],
+      "english": "yin and yang (the two opposing cosmic forces)",
+      "khmer": "",
+      "note": "脚踏阴阳，定乾坤 = treading on yin and yang, he settles heaven and earth (a grand, poetic boast)"
+    },
+    {
+      "terms": [
+        "道统"
+      ],
+      "english": "Daoist lineage / orthodox inheritance (the teachings and legacy passed down in a sect)",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "与我何干",
+        "与我和干"
+      ],
+      "english": "What has that got to do with me? / It's none of my business",
+      "khmer": "",
+      "note": "和干 is a mishearing of 何干"
+    },
+    {
+      "terms": [
+        "不配"
+      ],
+      "english": "unworthy / does not deserve",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "反噬"
+      ],
+      "english": "backlash / to be hit by the rebound of one's own power or technique",
+      "khmer": "",
+      "note": ""
+    },
+    {
+      "terms": [
+        "天道"
+      ],
+      "english": "the Heavenly Dao (the will or law of heaven)",
+      "khmer": "",
+      "note": ""
+    }
+  ]
+}
