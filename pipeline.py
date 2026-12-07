@@ -95,8 +95,8 @@ def _client():
     return genai.Client(api_key=key)
 
 
-def _with_retry(fn, tries=6):
-    """Retry on rate-limit / temporary server errors (429, 503), waiting longer each time."""
+def _with_retry(fn, tries=6, wait=15):
+    """Retry on rate-limit / temporary server errors (429, 503), waiting longer each time (wait, 2*wait, ...)."""
     for attempt in range(1, tries + 1):
         try:
             return fn()
@@ -108,7 +108,7 @@ def _with_retry(fn, tries=6):
                             "disconnected", "RemoteProtocolError", "getaddrinfo"))
             if not temporary or "PerDay" in msg or attempt == tries:  # a daily limit will not clear soon
                 raise
-            time.sleep(15 * attempt)
+            time.sleep(wait * attempt)
 
 
 # ---------- Genre glossary (glossary.json) ----------
@@ -232,6 +232,10 @@ def separate_background(video: Path, work: Path) -> bool:
     result = outdir / DEMUCS_MODEL / src.stem / "no_vocals.wav"
     if not result.exists():
         raise RuntimeError("Demucs finished but no_vocals.wav was not found")
+    voice_stem = outdir / DEMUCS_MODEL / src.stem / "vocals.wav"
+    if voice_stem.exists():  # speech only: lets "Dub with SRT" check your subtitle times against the real speech
+        shutil.copyfile(voice_stem, work / "vocals.part")
+        os.replace(work / "vocals.part", work / "vocals.wav")
     shutil.copyfile(result, work / "background.part")
     os.replace(work / "background.part", work / "background.wav")  # never leave half a file
     shutil.rmtree(outdir, ignore_errors=True)
@@ -282,7 +286,7 @@ def _gemini_segments(chunk: Path, target_lang: str, length: float, strict: bool 
     for attempt in (1, 2):
         # No temperature set: Gemini 3.x models work best with the default.
         resp = _generate(client, [audio, prompt], types.GenerateContentConfig(
-            response_mime_type="application/json", response_schema=schema))
+            response_mime_type="application/json", response_schema=schema), first=LISTEN_MODEL or None)
         try:
             return json.loads(resp.text)
         except ValueError:
@@ -296,6 +300,13 @@ _models_used = set()  # every model that answered since the last .clear() (shown
 # TRANSLATE_NO_LITE=1: never fall back to "lite" models (weaker, they misread idioms). The job then stops with
 # a clear message when the better models are out of quota, instead of silently giving a poorer translation.
 NO_LITE = os.environ.get("TRANSLATE_NO_LITE", "0") == "1"
+# An overloaded model (503) used to be retried for up to 225 s per request, and every stage waited again. Now a model
+# gets GEMINI_TRIES tries (waits of GEMINI_WAIT, 2*GEMINI_WAIT seconds) and then the next model is tried.
+# GEMINI_LISTEN_MODEL (for example gemini-3.5-flash-lite): model tried first when LISTENING to the audio (about 10 requests
+# per 4-minute video). The better models then keep their small free daily quota for the translation steps.
+LISTEN_MODEL = os.environ.get("GEMINI_LISTEN_MODEL", "").strip()
+GEMINI_TRIES = max(1, int(os.environ.get("GEMINI_TRIES", "3")))
+GEMINI_WAIT = float(os.environ.get("GEMINI_WAIT", "5"))
 REPAIR = os.environ.get("REPAIR_TRANSCRIPT", "1") == "1"  # fix speech-recognition mistakes before translating
 
 
@@ -312,7 +323,7 @@ def _generate(client, contents, config, first=None):
             continue
         try:
             reply = _with_retry(lambda: client.models.generate_content(
-                model=model, contents=contents, config=config))
+                model=model, contents=contents, config=config), tries=GEMINI_TRIES, wait=GEMINI_WAIT)
             _last_model[0] = model
             _models_used.add(model)
             return reply
@@ -1196,6 +1207,180 @@ def schedule(segments, work: Path):
 
     with ThreadPoolExecutor(max_workers=max(2, min(8, os.cpu_count() or 4))) as ex:
         list(ex.map(make, jobs))
+
+
+# ---------- Your own subtitles (.srt / .vtt) instead of Gemini ----------
+def parse_subtitles(raw: bytes, require_khmer: bool = True):
+    """Read an .srt or .vtt file into timed lines for dubbing. No Gemini request is needed: the text is yours.
+    Returns [{start, end, speaker, original, english, translated}, ...] sorted by time.
+    Raises ValueError with a message for the user when the file cannot be used."""
+    import html
+    import re
+    text = None
+    for enc in ("utf-8-sig", "utf-16"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeError:
+            pass
+    if text is None:
+        raise ValueError("The subtitle file is not saved as UTF-8 text. Open it in Notepad and Save As > Encoding: UTF-8.")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    stamp = r"(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})"
+    time_line = re.compile(stamp + r"\s*-->\s*" + stamp)
+
+    def seconds(h, m, s, ms):
+        return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms.ljust(3, "0")[:3]) / 1000
+
+    lines = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        rows = block.split("\n")
+        at = next((n for n, row in enumerate(rows) if "-->" in row), None)
+        if at is None:
+            continue  # the WEBVTT header, notes, or a stray number
+        found = time_line.search(rows[at])
+        if not found:
+            continue
+        g = found.groups()
+        start, end = seconds(*g[:4]), seconds(*g[4:])
+        parts = []
+        for row in rows[at + 1:]:
+            row = html.unescape(re.sub(r"<[^>]+>|\{\\[^}]*\}", "", row))  # <i>, <font>, {\an8}
+            row = re.sub(r"^\s*[-–—]\s+", "", row).strip()  # dialogue dashes
+            if row:
+                parts.append(row)
+        said = re.sub(r"\s+", " ", " ".join(parts)).strip()
+        if said:
+            lines.append({"start": round(start, 3), "end": round(max(end, start + 0.3), 3), "speaker": "Speaker 1",
+                          "original": "", "english": "", "translated": said})
+    if not lines:
+        raise ValueError("No subtitle lines were found. Use an .srt file (lines with times like 00:00:01,000 --> 00:00:03,500).")
+    lines.sort(key=lambda s: s["start"])
+    if require_khmer:
+        khmer = sum(1 for s in lines if any("ក" <= c <= "៿" for c in s["translated"]))
+        if khmer < len(lines) * 0.5:
+            raise ValueError(f"Only {khmer} of {len(lines)} subtitle lines contain Khmer. "
+                             "Please choose the Khmer subtitle file.")
+    return lines
+
+
+# ---------- Check your subtitle times against the real speech in the video ----------
+def speech_regions(audio: Path, work: Path):
+    """Find when someone is speaking, without Gemini: [(start, end), ...] in seconds. Works on the video's own sound,
+    so it is most exact on the speech-only track (vocals.wav) and still usable on the normal mixed audio."""
+    import numpy as np
+    tmp = work / "_vad.wav"
+    run(["ffmpeg", "-y", "-i", str(audio), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)])
+    try:
+        with wave.open(str(tmp), "rb") as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
+    finally:
+        tmp.unlink(missing_ok=True)
+    hop = 320  # 20 ms
+    n = len(x) // hop
+    if n < 10:
+        return []
+    db = 20 * np.log10(np.sqrt((x[:n * hop].reshape(n, hop) ** 2).mean(axis=1)) + 1e-7)
+    floor, peak = np.percentile(db, 10), np.percentile(db, 98)
+    if peak - floor < 12:  # nearly flat: no clear speech to follow
+        return []
+    on = db > max(floor + 0.35 * (peak - floor), peak - 30)
+    k = np.ones(5) / 5  # smooth out single noisy frames
+    on = np.convolve(on.astype(float), k, mode="same") > 0.5
+    regions, start = [], None
+    for i, v in enumerate(on):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            regions.append([start * 0.02, i * 0.02])
+            start = None
+    if start is not None:
+        regions.append([start * 0.02, n * 0.02])
+    merged = []
+    for r in regions:  # a pause shorter than 0.3 s is still the same sentence
+        if merged and r[0] - merged[-1][1] < 0.3:
+            merged[-1][1] = r[1]
+        else:
+            merged.append(r)
+    return [(a, b) for a, b in merged if b - a >= 0.15]
+
+
+def sync_times(segments, regions, total: float, apply: bool = True):
+    """Compare the subtitle times with the real speech and fix them. Only the TIMES change, never your Khmer text.
+    1) find one shift (and a frame-rate stretch such as 25 vs 23.976) that makes the subtitles cover the speech best,
+    2) snap each line's start and end to the nearest real start/end of speech (within 1.2 s).
+    Returns a report dict: before / after match (%), shift, stretch, snapped lines, checked (False if the video had no clear speech)."""
+    import numpy as np
+    res = 0.05
+    size = int(total / res) + 400
+    spoken = sum(b - a for a, b in regions)
+    if not regions or spoken < 1.0:
+        return {"checked": False}
+
+    def mask(iv):
+        m = np.zeros(size, dtype=np.float32)
+        for a, b in iv:
+            m[max(0, int(a / res)):max(0, min(size, int(b / res) + 1))] = 1.0
+        return m
+
+    video = mask(regions)
+    base = [(s["start"], s["end"]) for s in segments]
+    active = sum(b - a for a, b in base) or 1.0
+
+    def match(iv):
+        return float((mask(iv) * video).sum() * res / active)
+
+    before = match(base)
+    best = (before, 0.0, 1.0)
+    fft = np.fft.rfft(video, size * 2)
+    for scale in (1.0, 25 / 23.976, 23.976 / 25, 30 / 29.97, 29.97 / 30, 25 / 24, 24 / 25):
+        m = mask([(a * scale, b * scale) for a, b in base])
+        corr = np.fft.irfft(np.conj(np.fft.rfft(m, size * 2)) * fft, size * 2)  # corr[k]: video shifted by k
+        lo, hi = int(-20 / res), int(20 / res)
+        idx = np.arange(lo, hi + 1)
+        k = int(np.argmax(corr[idx % (size * 2)]))
+        shift = idx[k] * res
+        score = float(corr[idx[k] % (size * 2)]) * res / active
+        if score > best[0] + 0.02:
+            best = (score, shift, scale)
+    # a change must be clearly better than leaving the times alone, otherwise keep them
+    if best[0] < before + 0.08:
+        best = (before, 0.0, 1.0)
+    _, shift, scale = best
+    # how sure are we that this subtitle file belongs to this video? Two simple signs:
+    # sharp = how much better the best shift is than a typical shift (a right file has one clear best fit);
+    # hits  = how many line starts land on a real start of speech (a wrong file hits only by chance, about 30%).
+    m = mask([(a * scale, b * scale) for a, b in base])
+    corr = np.fft.irfft(np.conj(np.fft.rfft(m, size * 2)) * fft, size * 2)
+    idx = np.arange(int(-60 / res), int(60 / res) + 1)
+    around = corr[idx % (size * 2)] * res / active
+    med = float(np.median(around))
+    sharp = max(0.0, (best[0] - med) / max(1e-6, 1 - med))
+    first = [a for a, _ in regions]
+    hits = sum(1 for a, _ in base if min(abs(t - (a * scale + shift)) for t in first) <= 0.7) / len(base)
+    verdict = "wrong" if (hits < 0.5 and sharp < 0.45) else ("doubtful" if (hits < 0.65 or sharp < 0.5) else "ok")
+    if not apply:
+        return {"checked": True, "verdict": verdict, "hits": round(hits * 100), "sharp": round(sharp, 2),
+                "before": min(100, round(before * 100)), "shift": round(float(shift), 2)}
+    for s in segments:
+        s["start"] = round(max(0.0, s["start"] * scale + shift), 3)
+        s["end"] = round(max(s["start"] + 0.3, s["end"] * scale + shift), 3)
+    starts, ends = [a for a, _ in regions], [b for _, b in regions]
+    snapped, last = 0, -1.0
+    for s in segments:
+        near = [t for t in starts if abs(t - s["start"]) <= 1.2]
+        new_start = min(near, key=lambda t: abs(t - s["start"])) if near else s["start"]
+        new_start = max(new_start, last + 0.05)
+        near_e = [t for t in ends if abs(t - s["end"]) <= 1.2 and t > new_start + 0.3]
+        new_end = min(near_e, key=lambda t: abs(t - s["end"])) if near_e else max(s["end"], new_start + 0.3)
+        if abs(new_start - s["start"]) > 0.02:
+            snapped += 1
+        s["start"], s["end"] = round(new_start, 3), round(min(new_end, total), 3)
+        last = s["start"]
+    after = match([(s["start"], s["end"]) for s in segments])
+    return {"checked": True, "before": min(100, round(before * 100)), "after": min(100, round(after * 100)),
+            "shift": round(float(shift), 2), "stretch": round(float(scale), 4), "snapped": snapped,
+            "verdict": verdict, "hits": round(hits * 100), "sharp": round(sharp, 2)}
 
 
 # ---------- Step 4: mix + mux ----------

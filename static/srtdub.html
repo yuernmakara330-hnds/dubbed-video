@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dub with SRT - DubStudio</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><a class="home" href="/"><span class="logo">🎙</span><b>DubStudio</b></a><span class="sub">AI video tools</span><span id="mockTag" class="tag hidden">MOCK MODE</span><nav><a href="/">Home</a><a href="/dubber">Dub video</a><a href="/srtdub" class="on" aria-current="page">Dub with SRT</a><a href="/combine">Combine</a></nav></header>
+<main>
+<div class="toolbar"><button type="button" class="ghost back" onclick="goBack()">← Back</button><a href="/"><button type="button" class="ghost back">🏠 Home</button></a></div>
+<div class="title"><div class="badge" aria-hidden="true">🎙</div><div><h1>Dub with SRT</h1><p>Upload a video and its Khmer .srt file. Your text is voiced as it is, so no Gemini and no translation limits.</p></div></div>
+<!-- Step 1: upload -->
+<section id="upload" class="card">
+  <div class="drop" id="drop">
+    <div style="font-size:34px">⬆️</div>
+    <div><b>Drop a video here</b> or click to browse</div>
+    <div style="font-size:13px;margin-top:4px" id="fname">MP4, MOV, MKV, WEBM, MP3, WAV</div>
+    <input type="file" id="file" accept="video/*,audio/*" class="hidden">
+  </div>
+  <div class="opt" style="margin-top:14px">
+    <span class="opt-l">Khmer subtitles (required)</span>
+    <div class="row" style="margin-top:6px;align-items:center">
+      <button type="button" class="ghost" id="srtBtn">📄 Choose .srt / .vtt file</button>
+      <span id="srtName" class="hint" style="margin:0">No subtitle file chosen yet.</span>
+      <button type="button" class="ghost hidden" id="srtClear">✕ Remove</button>
+    </div>
+    <input type="file" id="srt" accept=".srt,.vtt" class="hidden">
+  </div>
+  <label class="opt switch-opt" style="margin-top:10px">
+    <span class="opt-l">Subtitle timing</span>
+    <span class="switch-row">
+      <input type="checkbox" id="sync" class="switch" checked>
+      <span class="switch-t"><b>Check times against the video</b><small>Finds when people really speak and fixes late, early or drifting subtitles. Your Khmer text is not changed.</small></span>
+    </span>
+  </label>
+  <select id="lang" class="hidden" aria-hidden="true"></select>
+  <div class="opts">
+    <div class="opt">
+      <span class="opt-l">Dub into</span>
+      <div class="chip-lang"><span class="flag" aria-hidden="true">🇰🇭</span><b>Khmer</b><span class="km">ខ្មែរ</span></div>
+    </div>
+    <label class="opt">
+      <span class="opt-l">Voice</span>
+      <select id="voice"></select>
+    </label>
+    <label class="opt switch-opt">
+      <span class="opt-l">Background sound</span>
+      <span class="switch-row">
+        <input type="checkbox" id="music" class="switch" checked>
+        <span class="switch-t"><b>Keep music &amp; effects</b><small>Slower: removes the original voice</small></span>
+      </span>
+    </label>
+    <button id="start" class="start-btn" disabled>Start dubbing</button>
+  </div>
+  <p class="hint" id="startHint">Choose a video and a Khmer .srt file to enable dubbing.</p>
+</section>
+
+<!-- Step 2: progress -->
+<section id="progress" class="card hidden">
+  <b id="stepText">Starting…</b>
+  <div class="bar"><i></i></div>
+  <div class="err" id="errText"></div>
+  <div id="badLines" style="margin-top:12px"></div>
+  <button type="button" id="retry" class="hidden" style="margin-top:12px">↻ Retry (keeps the transcript)</button>
+</section>
+
+<!-- Step 3: studio -->
+<section id="studioView" class="hidden">
+  <div class="studio">
+    <div class="card">
+      <video id="vid" controls></video>
+      <div class="row">
+        <button class="ghost" id="play">▶ Play dubbed preview</button>
+        <label>Background volume (0 = voice only) <input type="range" id="bg" min="0" max="1.5" step="0.02" value="0"></label>
+      </div>
+      <div class="row">
+        <button id="render">Re-render video</button>
+        <button class="ghost" id="retranslate" title="Translate the whole transcript again with Gemini">Re-translate (Gemini)</button>
+        <a id="dlVideo" class="hidden"><button class="ghost" type="button">⬇ Download (MP4)</button></a>
+        <a id="dlSrt" class="hidden"><button class="ghost" type="button">⬇ Download (SRT)</button></a>
+      </div>
+      <div id="trinfo" style="font-size:12px;margin-top:10px"></div>
+      <div style="font-size:12px;color:var(--muted);margin-top:10px">Preview plays the dubbed lines and the background sound (original speech removed). Edit lines, press “Regenerate”, then “Re-render” to update the final MP4.</div>
+    </div>
+    <div class="card">
+      <b>Transcript</b> <span style="color:var(--muted);font-size:13px">— edit the translation, then regenerate the voice</span>
+      <div id="list" style="margin-top:12px"></div>
+    </div>
+  </div>
+</section>
+</main>
+<footer>DubStudio</footer>
+<script>function goBack(){ if (document.referrer.startsWith(location.origin) && history.length > 1) history.back(); else location.href = '/'; }</script>
+<script src="/static/save.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let file = null, srtFile = null, pid = null, project = null, previewTimers = [];
+
+let voicesByLang = {};
+function fillVoices() {
+  const list = voicesByLang[$('lang').value] || [];
+  $('voice').innerHTML = list.map(v => `<option>${v}</option>`).join('');
+  if (list.includes('Piseth (Male)')) $('voice').value = 'Piseth (Male)';
+}
+fetch('/api/options').then(r => r.json()).then(o => {
+  voicesByLang = o.voices;
+  $('lang').innerHTML = o.languages.map(l => `<option>${l}</option>`).join('');
+  if (o.languages.includes('Khmer')) $('lang').value = 'Khmer';   // default
+  $('lang').onchange = fillVoices;
+  fillVoices();
+  if (o.mock) $('mockTag').classList.remove('hidden');
+});
+
+// upload
+const drop = $('drop');
+drop.onclick = () => $('file').click();
+$('file').onchange = e => pick(e.target.files[0]);
+['dragover','dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => pick(e.dataTransfer.files[0]));
+function refreshStart() { const ok = !!(file && srtFile); $('start').disabled = !ok; $('startHint').textContent = ok ? 'Ready: ' + file.name + ' + ' + srtFile.name : (file ? 'Now choose the Khmer .srt file.' : 'Choose a video and a Khmer .srt file to enable dubbing.'); $('startHint').classList.toggle('ready', ok); }
+function pick(f) { if (!f) return; file = f; $('fname').textContent = f.name; refreshStart(); }
+
+// optional Khmer subtitle file: its text is voiced as it is, so no Gemini listening or translation is needed
+function setSrt(f) {
+  srtFile = f;
+  $('srtName').textContent = f ? `${f.name}: your Khmer text will be voiced, no Gemini needed.` : 'No subtitle file chosen yet.';
+  $('srtClear').classList.toggle('hidden', !f);
+  refreshStart();
+}
+$('srtBtn').onclick = () => $('srt').click();
+$('srt').onchange = e => setSrt(e.target.files[0] || null);
+$('srtClear').onclick = () => { $('srt').value = ''; setSrt(null); };
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  const fd = new FormData();
+  fd.append('file', file); fd.append('language', $('lang').value); fd.append('voice', $('voice').value); fd.append('keep_music', $('music').checked); 
+  if (srtFile) fd.append('srt', srtFile);
+  fd.append('sync', $('sync').checked);
+  $('upload').classList.add('hidden'); $('progress').classList.remove('hidden');
+  $('stepText').textContent = 'Uploading…';
+  try {
+    const r = await fetch('/api/projects', { method:'POST', body: fd });
+    if (!r.ok) {
+      let m = await r.text(); try { m = JSON.parse(m).detail || m; } catch (_) {}
+      const err = new Error(m); err.fromServer = true; throw err;
+    }
+    pid = (await r.json()).id;
+  } catch (e) {   // keep the chosen file so the user can simply press Start again
+    $('progress').classList.add('hidden'); $('upload').classList.remove('hidden'); $('start').disabled = false;
+    alert('Upload failed: ' + e.message + (e.fromServer ? '' : '\nCheck that the server is running, then try again.'));
+    return;
+  }
+  history.replaceState(null, '', '?p=' + pid);   // lets Back / refresh return to this project
+  poll();
+};
+
+function showFailed(p) {
+  $('badLines').innerHTML = '';
+  (p.failed || []).forEach(i => {
+    const s = p.segments[i], el = document.createElement('div'); el.className = 'seg';
+    el.innerHTML = '<div class="meta"></div><div class="orig"></div><textarea></textarea>';
+    el.querySelector('.meta').textContent = `Line ${i + 1} at ${Math.floor(s.start / 60)}:${String(Math.floor(s.start % 60)).padStart(2, '0')}`;
+    el.querySelector('.orig').textContent = s.original;
+    const ta = el.querySelector('textarea'); ta.value = s.translated; ta.dataset.i = i; ta.dataset.old = s.translated;
+    $('badLines').appendChild(el);
+  });
+}
+$('retry').onclick = async () => {
+  const texts = {};
+  $('badLines').querySelectorAll('textarea').forEach(t => { if (t.value !== t.dataset.old) texts[t.dataset.i] = t.value; });
+  $('retry').classList.add('hidden'); $('errText').textContent = ''; $('badLines').innerHTML = ''; $('stepText').textContent = 'Retrying…';
+  await fetch(`/api/projects/${pid}/retry`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ texts }) });
+  poll();
+};
+
+async function poll() {
+  let p;
+  try {
+    const res = await fetch('/api/projects/' + pid);
+    if (res.status === 404) { $('stepText').textContent = 'Project not found'; return; }
+    if (!res.ok) throw new Error(res.status);
+    p = await res.json();
+  } catch (e) {   // server restarting or a short network problem: keep trying
+    $('stepText').textContent = 'Waiting for the server…'; setTimeout(poll, 3000); return;
+  }
+  project = p;
+  if (p.status === 'error') { document.querySelector('#progress .bar').classList.add('hidden'); $('stepText').textContent = 'Something went wrong'; $('errText').textContent = p.error; $('retry').classList.remove('hidden'); showFailed(p); return; }
+  if (p.status === 'done') { showStudio(); return; }
+  document.querySelector('#progress .bar').classList.remove('hidden');
+  $('stepText').textContent = p.step || 'Working…';
+  setTimeout(poll, 1500);
+}
+
+function showStudio() {
+  const rep = project.translation_report, bad = rep && rep.problems && rep.problems.length;
+  $('trinfo').textContent = rep ? rep.text + (bad ? '  ⚠ ' + rep.problems.join(' ') : '') : '';
+  $('trinfo').style.color = bad ? 'var(--err)' : 'var(--muted)';
+  $('progress').classList.add('hidden'); $('studioView').classList.remove('hidden');
+  $('vid').src = '/api/projects/' + pid + '/video';
+  const t = Date.now();
+  $('dlVideo').href = '/api/projects/' + pid + '/download/video?t=' + t;
+  $('dlSrt').href = '/api/projects/' + pid + '/download/srt?t=' + t;
+  $('dlVideo').classList.remove('hidden'); $('dlSrt').classList.remove('hidden');
+  $('bg').value = project.bg_volume ?? 0;
+  $('retranslate').classList.add('hidden');   // your own subtitles: nothing to translate
+  renderList();
+}
+
+const fmt = t => `${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`;
+function renderList() {
+  $('list').innerHTML = '';
+  project.segments.forEach((s, i) => {
+    const el = document.createElement('div'); el.className = 'seg';
+    el.innerHTML = `<div class="meta"><span>${fmt(s.start)} – ${fmt(s.end)}</span><span class="spk"></span></div>
+      <div class="orig"></div><textarea></textarea>
+      <div class="acts"><button class="ghost play">▶ Listen</button><button class="regen">Regenerate voice</button><span class="st" style="font-size:12px;color:var(--muted);align-self:center"></span></div>`;
+    el.querySelector('.orig').textContent = s.original;
+    el.querySelector('.spk').textContent = s.speaker;
+    if (project.language === 'Khmer' && /[\u0E00-\u0EFF\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\u0400-\u04FFA-Za-z0-9]/.test(s.translated)) {
+      el.style.borderColor = 'var(--err)';   // another language is mixed into this line
+      el.querySelector('.st').textContent = project.from_srt
+        ? '⚠ This line has letters or digits that the Khmer voice may skip. Edit the line if needed.'
+        : '⚠ Not all Khmer (letters or digits mixed in). Click “Re-render video” to fix.';
+    }
+    const ta = el.querySelector('textarea'); ta.value = s.translated;
+    el.querySelector('.play').onclick = () => { const a = new Audio(`/api/projects/${pid}/segments/${i}/audio?t=${Date.now()}`); a.play(); };
+    el.querySelector('.regen').onclick = async ev => {
+      const b = ev.target, st = el.querySelector('.st'); b.disabled = true; st.textContent = 'Generating…';
+      try {
+        const r = await fetch(`/api/projects/${pid}/segments/${i}`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ translated: ta.value }) });
+        if (!r.ok) throw new Error(await r.text());
+        project.segments = (await r.json()).segments; s.translated = ta.value; st.textContent = 'Updated ✓ (re-render to update MP4)';
+      } catch (e) { st.textContent = 'Not updated, try again: ' + e.message; }
+      b.disabled = false;
+    };
+    $('list').appendChild(el);
+  });
+}
+
+// live preview: original video muted + dubbed segments timed to the playhead
+let bgAudio = null;   // the speech-free background, played with the preview
+let ducking = 0;      // how many dubbed lines are speaking right now
+const baseBg = () => Math.min(1, parseFloat($('bg').value));
+const applyDuck = () => { if (bgAudio) bgAudio.volume = baseBg() * (ducking > 0 ? 0.28 : 1); };  // same dip as the download
+const stopBg = () => { if (bgAudio) { bgAudio.pause(); bgAudio = null; } ducking = 0; };
+$('play').onclick = () => {
+  const v = $('vid'); v.muted = true; v.currentTime = 0; v.play();
+  stopBg();
+  if (parseFloat($('bg').value) > 0) {
+    bgAudio = new Audio(`/api/projects/${pid}/background`);
+    bgAudio.volume = Math.min(1, parseFloat($('bg').value));
+    bgAudio.play().catch(() => {});   // no background for this project yet
+  }
+  previewTimers.forEach(clearTimeout); previewTimers = [];
+  project.segments.forEach((s, i) => {
+    previewTimers.push(setTimeout(() => {
+      const a = new Audio(`/api/projects/${pid}/segments/${i}/audio?t=${Date.now()}`);
+      const done = () => { ducking = Math.max(0, ducking - 1); applyDuck(); };
+      a.onended = done; a.onerror = done;
+      ducking++; applyDuck();
+      a.play().catch(done);
+    }, (s.play_at ?? s.start) * 1000));
+  });
+};
+// keep the dubbed lines coming when the video simply reaches its end (the audio can be longer than the video)
+$('vid').onpause = () => {
+  const v = $('vid');
+  if (v.ended || (v.duration && v.currentTime >= v.duration - 0.3)) return;
+  stopBg();
+  previewTimers.forEach(clearTimeout); previewTimers = [];
+};
+
+$('retranslate').onclick = async () => {
+  const notes = prompt('Translate the whole transcript again with Gemini.\nThis replaces ALL translated lines, including your own edits.\n\nStory notes (optional): who is speaking, names and how to translate them. Cancel stops.', project.notes || '');
+  if (notes === null) return;
+  $('studioView').classList.add('hidden'); $('progress').classList.remove('hidden');
+  $('stepText').textContent = 'Re-translating with Gemini'; $('errText').textContent = '';
+  await fetch(`/api/projects/${pid}/retranslate`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ notes, bg_volume: parseFloat($('bg').value) }) });
+  poll();
+};
+
+$('render').onclick = async () => {
+  $('studioView').classList.add('hidden'); $('progress').classList.remove('hidden');
+  $('stepText').textContent = 'Mixing video'; $('errText').textContent = '';
+  await fetch(`/api/projects/${pid}/render`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ bg_volume: parseFloat($('bg').value) }) });
+  poll();
+};
+
+const note = el => msg => { let n = el.parentNode.querySelector('.saveNote'); if (!n) { n = document.createElement('span'); n.className = 'saveNote'; el.parentNode.appendChild(n); } n.textContent = msg; };
+// the original video title, without characters that Windows does not allow in file names
+const baseName = () => (project?.title || 'video').replace(/\.[^.]+$/, '').replace(/[<>:"\/\\|?*\x00-\x1f]/g, '_').trim() || 'video';
+[['dlVideo','video/mp4','.mp4'], ['dlSrt','text/plain','.srt']].forEach(([id, type, ext]) => {
+  $(id).onclick = e => { e.preventDefault(); saveAs($(id).href, baseName() + ext, type, ext, note($(id))); };
+});
+// reopen a project after Back or refresh
+const saved = new URLSearchParams(location.search).get('p');
+if (saved) { pid = saved; $('upload').classList.add('hidden'); $('progress').classList.remove('hidden'); poll(); }
+</script>
+</body>
+</html>

@@ -124,7 +124,7 @@ def generate_voices(pid, proj):
             time.sleep(wait)
         failed = try_again(pid, proj, failed)
         working = len(failed) < count  # some lines work, so the text of the failing ones is the likely problem
-        if failed and working and not rewritten and not pl.MOCK:
+        if failed and working and not rewritten and not pl.MOCK and not proj.get("from_srt"):
             rewritten = True  # others work, so the text of these lines is the likely problem
             repair(pid, proj, failed)
             failed = try_again(pid, proj, failed)
@@ -182,6 +182,59 @@ def ensure_background(video, d):
         raise RuntimeError(f"Could not remove the original speech. Check that Demucs works. {e}")
 
 
+def gate_subtitles(pid, proj, d, total):
+    """Before any voice is made: stop early when the subtitle times clearly do not fit the speech in this video."""
+    set_status(pid, "processing", "Checking that the subtitles belong to this video")
+    try:
+        import copy
+        info = pl.sync_times(copy.deepcopy(proj["segments"]), pl.speech_regions(d / "audio.mp3", d), total, apply=False)
+    except Exception:  # noqa - never block a job because of the check itself
+        traceback.print_exc()
+        return
+    if info.get("checked") and info["verdict"] == "wrong":
+        raise RuntimeError(
+            f"This subtitle file does not seem to belong to this video: only {info['hits']}% of its lines start where "
+            "someone starts speaking, even after the best time shift. Nothing was voiced. "
+            "Choose the right .srt file and start again. If you are sure it is correct (for example the video has "
+            "loud music over the speech), untick \"Check times against the video\" to use your times as they are.")
+
+
+def sync_subtitle_times(pid, proj, d, separation, total):
+    """Compare the subtitle times with when people really speak in the video, and correct the times (not the text)."""
+    set_status(pid, "processing", "Checking subtitle times against the video")
+    try:
+        if separation is not None:
+            separation.result()  # waits for Demucs: its speech-only track gives the most exact timing
+        source = d / "vocals.wav" if (d / "vocals.wav").exists() else d / "audio.mp3"
+        regions = pl.speech_regions(source, d)
+        info = pl.sync_times(proj["segments"], regions, total)
+    except Exception:  # noqa - the times in your file are still usable
+        traceback.print_exc()
+        info = {"checked": False}
+    rep = proj.get("translation_report") or {"text": "", "problems": []}
+    if not info.get("checked"):
+        rep["problems"].append("Could not find clear speech in the video to check the times, so your subtitle times were used as they are.")
+    else:
+        bits = [f"Times checked against the video: match {info['before']}% to {info['after']}%."]
+        if abs(info["shift"]) >= 0.1:
+            bits.append(f"Your subtitles were {abs(info['shift']):.1f}s {'late' if info['shift'] < 0 else 'early'} and were shifted.")
+        if info["stretch"] != 1.0:
+            bits.append(f"Speed difference corrected (x{info['stretch']}).")
+        if info["snapped"]:
+            bits.append(f"{info['snapped']} line starts adjusted to the real speech.")
+        rep["text"] = (rep.get("text", "") + " " + " ".join(bits)).strip()
+        bits_hit = f"{info['hits']}% of line starts match the start of speech."
+        rep["text"] += " " + bits_hit
+        if info["verdict"] != "ok":
+            rep["problems"].append("The times do not fit the speech well, so this subtitle file may be for a different "
+                                   "cut of the video. Listen to the preview and check the lines.")
+    proj["translation_report"] = rep
+    proj["synced"] = True  # only once, so Retry never moves lines you edited
+    saved = load(pid)
+    saved.update(segments=proj["segments"], translation_report=rep, synced=True)
+    save(pid, saved)
+
+
 def tighten(pid, proj):
     """Shorten the translations that are clearly too long for their time, then voice them again."""
     if pl.MOCK or proj.get("tightened") or os.environ.get("TIGHTEN", "1") != "1":
@@ -223,7 +276,7 @@ def tighten(pid, proj):
 def fix_wrong_language(pid, proj):
     """Translate again every line containing another language (e.g. Thai inside Khmer). A line that
     cannot be fixed stops the job and is shown for editing: it is never voiced as it is."""
-    if pl.MOCK:
+    if pl.MOCK or proj.get("from_srt"):  # your own subtitles are never rewritten by Gemini
         return
     segs, lang = proj["segments"], proj["language"]
     bad = [i for i, s in enumerate(segs) if pl.bad_translation(s["translated"], lang)]
@@ -344,8 +397,30 @@ def process(pid):
             separation = remover.submit(ensure_background, video, d)
             remover.shutdown(wait=False)
 
-        set_status(pid, "processing", f"Transcribing & translating (audio length {mmss})")
         proj = load(pid)
+        if proj.get("from_srt"):
+            # the lines come from your subtitle file: no listening and no translation, so no Gemini requests at all
+            set_status(pid, "processing", "Using your subtitles")
+            proj = load(pid)
+            kept = [s for s in proj["segments"] if s["start"] < total - 0.2]
+            if not kept:
+                raise RuntimeError(f"All {len(proj['segments'])} subtitle lines start after the end of this video "
+                                   f"({mmss}). Check that the subtitle file belongs to this video.")
+            for s in kept:
+                s["end"] = min(s["end"], total)
+            late = len(proj["segments"]) - len(kept)
+            proj["segments"] = kept
+            proj["translation_report"] = {
+                "text": f"Voiced from your subtitle file ({proj.get('subtitle_name', 'subtitles')}): {len(kept)} lines. "
+                        "No Gemini requests were used.",
+                "problems": ([f"{late} subtitle line(s) start after the end of the video and were skipped."]
+                             if late else [])}
+            save(pid, proj)
+            if proj.get("sync_times", True) and not proj.get("synced"):
+                gate_subtitles(pid, proj, d, total)  # stops here, in seconds, if the file is for another video
+        else:
+            set_status(pid, "processing", f"Transcribing & translating (audio length {mmss})")
+            proj = load(pid)
         if not proj["segments"]:  # on Retry the saved transcript is reused (no Gemini requests)
             proj["segments"] = pl.transcribe_translate(
                 d / "audio.mp3", proj["language"],
@@ -374,6 +449,8 @@ def process(pid):
         lap("first voice pass")
         tighten(pid, proj)
         lap("tightened")
+        if proj.get("from_srt") and proj.get("sync_times", True) and not proj.get("synced"):
+            sync_subtitle_times(pid, proj, d, separation, total)
         pl.schedule(proj["segments"], d)
         saved = load(pid)
         saved.update(segments=proj["segments"])
@@ -412,8 +489,16 @@ def options():
 
 @app.post("/api/projects")
 def create(file: UploadFile = File(...), language: str = Form("Khmer"), voice: str = Form("Piseth (Male)"),
-                 keep_music: bool = Form(True), notes: str = Form("")):
+                 keep_music: bool = Form(True), notes: str = Form(""), srt: Optional[UploadFile] = File(None),
+                 sync: bool = Form(True)):
     language = "Khmer"  # DubStudio dubs into Khmer only
+    segments, srt_name = [], None
+    if srt is not None and srt.filename:  # your own Khmer subtitles: checked before anything is saved
+        try:
+            segments = pl.parse_subtitles(srt.file.read())
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        srt_name = srt.filename
     pid = uuid.uuid4().hex[:10]
     d = DATA / pid
     d.mkdir()
@@ -421,7 +506,8 @@ def create(file: UploadFile = File(...), language: str = Form("Khmer"), voice: s
     with open(d / name, "wb") as f:
         shutil.copyfileobj(file.file, f)
     save(pid, {"id": pid, "title": file.filename, "video": name, "input": name, "language": language,
-               "voice": voice, "keep_music": keep_music, "notes": notes.strip()[:2000], "status": "queued", "step": "Queued", "segments": [], "error": None})
+               "voice": voice, "keep_music": keep_music, "notes": notes.strip()[:2000], "status": "queued", "step": "Queued", "segments": segments, "error": None,
+               **({"from_srt": True, "subtitle_name": srt_name, "tightened": True, "sync_times": sync} if segments else {})})
     threading.Thread(target=process, args=(pid,), daemon=True).start()
     return {"id": pid}
 
@@ -525,6 +611,9 @@ def retranslate(pid: str, body: RetranslateBody):
             raise HTTPException(409, "A job is already running for this video")
         if not proj.get("segments"):
             raise HTTPException(400, "There is nothing to translate yet")
+        if proj.get("from_srt"):
+            raise HTTPException(400, "This project uses your own subtitle file, so there is nothing to translate. "
+                                     "Edit a line and press Regenerate voice, or upload a new subtitle file.")
         proj.update(notes=body.notes.strip()[:2000] or proj.get("notes", ""), bg_volume=body.bg_volume,
                     status="processing", step="Re-translating with Gemini", error=None)
         save(pid, proj)
@@ -590,6 +679,11 @@ def index():
 @app.get("/dubber", response_class=HTMLResponse)
 def dubber_page():
     return page("dubber.html")
+
+
+@app.get("/srtdub", response_class=HTMLResponse)
+def srtdub_page():
+    return page("srtdub.html")
 
 
 @app.get("/combine", response_class=HTMLResponse)
